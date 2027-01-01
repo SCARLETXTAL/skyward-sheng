@@ -20,6 +20,7 @@ members = [
     "crates/skyward-net",
     "crates/skyward-preview",
     "crates/skyward-pack",
+    "crates/skyward-sheng-check",
     "crates/skyward-sys",
     "crates/skyward-lp",
     "crates/skyward-bootimg",

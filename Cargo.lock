@@ -2780,8 +2780,6 @@ dependencies = [
  "sha2 0.10.9",
  "skyward-bootimg",
  "skyward-config",
- "skyward-install",
- "skyward-lp",
  "skyward-programs",
  "tempfile",
  "unpayload",
@@ -2814,6 +2812,21 @@ dependencies = [
  "skyward-config",
  "skyward-omapi",
  "skyward-sys",
+ "tempfile",
+]
+
+[[package]]
+name = "skyward-sheng-check"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "rust-fs-core",
+ "rust-fs-erofs",
+ "sha2 0.10.9",
+ "skyward-config",
+ "skyward-install",
+ "skyward-lp",
  "tempfile",
 ]
 

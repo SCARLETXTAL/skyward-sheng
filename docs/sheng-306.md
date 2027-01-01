@@ -25,7 +25,7 @@ bash tools/build-sheng.sh "$IMAGES" "$HOME/sheng-306-$(git rev-parse --short=12 
 |---|---|
 | `*.img`、`*.zip`、`SHA256SUMS` | 镜像和归档分别计算摘要。ZIP 采用固定时间戳，解压后应与 IMG 逐字节一致 |
 | `checks/source-commit.txt`、`checks/toolchain.txt` | 完整源码 SHA、工具链、锁文件和设备配置 |
-| `checks/hardware.log` | 只读解析稀疏 super 和 EROFS，检查 ODM 机型、版本、密度、原厂服务、驱动和 WLAN 文件 |
+| `checks/hardware.log` | [本地检查工具](../crates/skyward-sheng-check/src/main.rs) 只读解析稀疏 super 和 EROFS，检查 ODM 机型、版本、密度、原厂服务、驱动和 WLAN 文件 |
 | `checks/host-*.log`、`checks/android-*.log` | 宿主机测试、编译检查和两套 Clippy，Android 只交叉编译 |
 | `checks/namespace.log`、`checks/rejected-stock.log` | 临时内存文件系统上的传播对照实验，以及故意写错配置摘要时的预期拒绝 |
 | `checks/landscape/`、`checks/portrait/`、`checks/phone/` | 配置驱动的中文预览，部分数据由样例生成 |

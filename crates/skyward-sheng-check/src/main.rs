@@ -1,5 +1,5 @@
 //! Read a local fastboot package without mounting filesystems, expanding
-//! super.img on disk, or communicating with a device. The example is
+//! super.img on disk, or communicating with a device. This host tool is
 //! intentionally specific to the sheng 306 factory layout.
 
 use anyhow::{Context, Result, ensure};

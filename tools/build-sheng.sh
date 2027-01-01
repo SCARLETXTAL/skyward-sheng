@@ -54,7 +54,7 @@ run() {
 }
 ndk=(cargo ndk -t arm64-v8a --platform 30)
 if [[ ${REBUILD_ONLY:-0} != 1 ]]; then
-    run hardware cargo run --locked -p skyward-pack --example check_sheng -- "$images"
+    run hardware cargo run --locked -p skyward-sheng-check -- "$images"
     run host-check cargo check --locked --workspace --all-targets
     run host-tests cargo test --locked --workspace --no-fail-fast
     python3 - "$logs/host-tests.log" <<'PY'
