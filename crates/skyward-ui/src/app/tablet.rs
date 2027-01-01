@@ -17,7 +17,7 @@ fn section(app: &mut App, screen: Screen) -> (f32, f32) {
 }
 
 fn detail(width: u32) -> u32 {
-    width - crate::theme::sidebar_width(width, 2.5)
+    width - width / 3
 }
 
 #[test]
@@ -385,4 +385,98 @@ fn tablet_turn_switch_and_low_brightness_are_persisted() {
     assert!(!next.state.auto_rotate);
     assert_eq!(next.state.brightness, min);
     assert!(press(&mut next, Key::Power, 2500).is_empty(), "the tablet has no motor to tick");
+}
+
+#[test]
+fn tablet_classic_sidebar_preserves_order_and_shows_every_icon_on_sheng() {
+    let (f, i) = (fonts(), info());
+    let mut app = App::new(Screen::Home, 3048, 2032, 2.5);
+    assert_eq!(app.split.as_ref().unwrap().sidebar_w, 960, "generic split before configuration");
+    app.configure_device(&sheng());
+    app.state.wlan = Some(Wlan::default());
+    app.state.dual_boot = true;
+    for (w, h, expected) in [(3048, 2032, 1016), (2032, 3048, 677), (3048, 2032, 1016)] {
+        app.resize(w, h);
+        app.compose(&mut Canvas::new(w, h), &f, &i, "12:00", 1000);
+        let sp = app.split.as_ref().unwrap();
+        assert_eq!(sp.sidebar_w, expected);
+        let frame = sp.frame.as_ref().unwrap();
+        assert!(frame.fold.is_none());
+        let actions = frame.hits.iter().map(|hit| hit.action).collect::<Vec<_>>();
+        assert_eq!(actions, [
+            Screen::Search, Screen::About, Screen::Wlan, Screen::Install, Screen::Systems,
+            Screen::Backup, Screen::Restore, Screen::Mount, Screen::Decrypt, Screen::Wipe,
+            Screen::Advanced, Screen::Settings, Screen::Reboot,
+        ].map(Action::Open));
+        assert_eq!(frame.hits[0].rect, Rect::new(45.0, 370.0, expected as f32 - 90.0, 105.0));
+        // The original card ends at y=2035, three pixels past the landscape
+        // viewport. The entire 26 dp icon and label are visible before scrolling.
+        assert!(frame.hits[1..].iter().all(|hit| hit.rect.h == 120.0 && hit.rect.centre().1 + 32.5 <= h as f32));
+        let reboot = frame.hits.last().unwrap().rect;
+        assert_eq!(reboot.y + reboot.h, 2035.0);
+        assert!(reboot.y + reboot.h - sp.max_scroll(h) <= h as f32);
+        assert_eq!(frame.hits[3].rect.y - frame.hits[2].rect.y, 150.0);
+        assert_eq!(frame.hits[4].rect.y - frame.hits[3].rect.y, 120.0);
+    }
+}
+
+#[test]
+fn tablet_fixed_search_stays_visible_and_tappable_over_scrolled_rows() {
+    let (f, i) = (fonts(), info());
+    let mut app = App::new(Screen::Home, 2400, 1500, 2.5);
+    app.configure_device(&sheng());
+    app.state.wlan = Some(Wlan::default());
+    app.state.dual_boot = true;
+    let mut out = Canvas::new(2400, 1500);
+    app.compose(&mut out, &f, &i, "12:00", 0);
+    let header = out.crop(0, 100, 760, 395);
+    let sp = app.split.as_mut().unwrap();
+    sp.scroll = sp.max_scroll(1500);
+    assert!(sp.scroll > 400.0);
+    app.compose(&mut out, &f, &i, "12:00", 100);
+    assert_eq!(out.crop(0, 100, 760, 395).data, header.data);
+    app.touch(Touch::Down(1, 180.0, 310.0), &f, 200);
+    app.touch(Touch::Up(1), &f, 215);
+    assert_eq!(app.screen(), Screen::About, "rows hidden behind the title do not receive taps");
+    app.touch(Touch::Down(1, 180.0, 420.0), &f, 300);
+    app.touch(Touch::Up(1), &f, 315);
+    assert_eq!(app.screen(), Screen::Search);
+    app.back(400);
+    assert_eq!(app.screen(), Screen::About);
+}
+
+#[test]
+fn tablet_notices_remain_actionable_and_keys_reach_the_last_section() {
+    let f = fonts();
+    let i = DeviceInfo { snapshot: SnapshotState::Snapshotted, ..info() };
+    let mut app = App::new(Screen::Home, 2400, 1500, 2.5);
+    app.configure_device(&sheng());
+    app.state.wlan = None;
+    app.state.dual_boot = false;
+    let mut out = Canvas::new(2400, 1500);
+    app.compose(&mut out, &f, &i, "12:00", 0);
+    let hits = &app.split.as_ref().unwrap().frame.as_ref().unwrap().hits;
+    assert!(hits.iter().all(|h| !matches!(h.action, Action::Open(Screen::Wlan | Screen::Systems))));
+    let (x, y) = section(&mut app, Screen::Update);
+    app.touch(Touch::Down(0, x, y), &f, 100);
+    app.tick(225);
+    app.compose(&mut out, &f, &i, "12:00", 225);
+    app.touch(Touch::Up(0), &f, 240);
+    assert_eq!(app.screen(), Screen::Update);
+    app.compose(&mut out, &f, &i, "12:00", 1000);
+    press(&mut app, Key::VolumeDown, 1050);
+    assert_eq!(app.lit().unwrap().stop, Stop::Hit(Action::Open(Screen::Search)));
+    assert_eq!(app.lit().unwrap().group, Group::Fixed);
+    for n in 1..=20 {
+        press(&mut app, Key::VolumeDown, 1100 + 20 * n);
+        if app.lit().unwrap().stop == Stop::Hit(Action::Open(Screen::Reboot)) { break; }
+    }
+    app.tick(3500);
+    app.compose(&mut out, &f, &i, "12:00", 3500);
+    let last = app.lit().unwrap();
+    assert_eq!(last.stop, Stop::Hit(Action::Open(Screen::Reboot)));
+    let scroll = app.split.as_ref().unwrap().scroll;
+    assert!(scroll > 0.0 && last.rect.y + last.rect.h - scroll <= 1500.0);
+    press(&mut app, Key::Power, 3600);
+    assert_eq!(app.screen(), Screen::Reboot);
 }

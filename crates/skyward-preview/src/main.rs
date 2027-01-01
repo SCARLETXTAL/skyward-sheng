@@ -2964,7 +2964,7 @@ fn render_tablet(out: &Path, cfg: &DeviceConfig, fonts: &Fonts, lang: Lang, pane
         }
         return Ok(());
     }
-    let sidebar_w = skyward_ui::theme::sidebar_width(tw, ppd);
+    let sidebar_w = skyward_ui::theme::sidebar_width_for(tw, ppd, cfg.device.tablet);
 
     let settle = |app: &mut App, canvas: &mut Canvas, now: &mut u64| {
         let _ = app.tick(*now);
@@ -2978,7 +2978,7 @@ fn render_tablet(out: &Path, cfg: &DeviceConfig, fonts: &Fonts, lang: Lang, pane
         let mut canvas = Canvas::new(tw, th);
         let side_t = if dark { Theme::dark(sidebar_w, th, ppd) } else { Theme::light(sidebar_w, th, ppd) };
         let cx = Ctx { t: &side_t, f: fonts, info: &info, state: &app.state, term: None, band: None };
-        let side_frame = pages::render(Screen::Home, &cx);
+        let side_frame = pages::sidebar(&cx, None);
         let hit = side_frame
             .hits
             .iter()

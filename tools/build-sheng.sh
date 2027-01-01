@@ -68,6 +68,9 @@ required = [
     "sheng_uses_the_tablets_controller_in_native_landscape",
     "remoteproc_replaces_only_the_legacy_loader_and_keeps_stock_init",
     "tablet_resize_notifies_a_live_pty_once_and_keeps_its_contents",
+    "tablet_classic_sidebar_preserves_order_and_shows_every_icon_on_sheng",
+    "tablet_fixed_search_stays_visible_and_tappable_over_scrolled_rows",
+    "tablet_notices_remain_actionable_and_keys_reach_the_last_section",
     "failed_release_stays_blocked_across_rescue_packages",
     "binary_xattrs_with_line_breaks_and_legacy_values_survive_a_real_archive",
 ]

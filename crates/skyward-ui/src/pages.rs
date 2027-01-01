@@ -217,21 +217,16 @@ pub fn home(cx: &Ctx) -> Frame {
 
 /// [`home`] with `active` screen highlighted for split-pane navigation sidebars.
 pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
-    let (t, f, i, l) = (cx.t, cx.f, cx.info, cx.state.lang);
-    let mut c = long_page(cx);
-    let mut out = Vec::new();
-    // The search bar is left room on the page and drawn over it, folding
-    // away as the page scrolls up.
-    let bar = Rect::new(t.m.margin, t.m.content_top, t.m.w as f32 - t.m.margin * 2.0, t.m.search_h);
-    let mut y = bar.y + bar.h + t.m.after_search;
-    let cards_top = y;
-    let fold = Fold { bar, hint: l.pick(texts::search::HINT), span: cards_top - bar.y };
-    out.push(Hit { rect: bar, action: Action::Open(Screen::Search) });
+    home_layout(cx, active, false)
+}
 
-    let sub = match &i.os_version {
-        Some(v) => format!("{} · {v}", i.codename),
-        None => i.codename.clone(),
-    };
+/// Use the same hit geometry for the renderer, hardware keys and preview taps.
+pub fn sidebar(cx: &Ctx, active: Option<Screen>) -> Frame {
+    home_layout(cx, active, cx.state.tablet)
+}
+
+fn home_layout(cx: &Ctx, active: Option<Screen>, compact: bool) -> Frame {
+    let (t, f, i, l) = (cx.t, cx.f, cx.info, cx.state.lang);
     // Under the phone's name the card holds only what asks for something to
     // be done: a battery too low to install on, an update waiting to merge,
     // and a restart into the slot the system does not run from now.
@@ -275,6 +270,23 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
         rows.push(Row::new(title).icon(ORANGE, Icon::Log).subtitle(l.pick(said::WHY)).trail(Trail::Arrow));
         opens.push(Some(Action::Open(Screen::Logs)));
     }
+    if compact {
+        return tablet_sidebar(cx, active, &rows, &opens);
+    }
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    // The search bar is left room on the page and drawn over it, folding
+    // away as the page scrolls up.
+    let bar = Rect::new(t.m.margin, t.m.content_top, t.m.w as f32 - t.m.margin * 2.0, t.m.search_h);
+    let mut y = bar.y + bar.h + t.m.after_search;
+    let cards_top = y;
+    let fold = Fold { bar, hint: l.pick(texts::search::HINT), span: cards_top - bar.y };
+    out.push(Hit { rect: bar, action: Action::Open(Screen::Search) });
+
+    let sub = match &i.os_version {
+        Some(v) => format!("{} · {v}", i.codename),
+        None => i.codename.clone(),
+    };
     let card_active = if active == Some(Screen::About) {
         Some(0)
     } else {
@@ -333,6 +345,74 @@ pub fn home_with_active(cx: &Ctx, active: Option<Screen>) -> Frame {
     // away.
     let height = fitted(t, system.bottom).max(t.m.h + fold.span.ceil() as u32);
     Frame { back: false, fold: Some(fold), ..Frame::new(t, c.crop_height(height), out, HOME_TITLE, cards_top) }
+}
+
+/// The original sheng sidebar, drawn as one cached split frame. The title
+/// and search stay above the scrolling section list. Keep recovery notices
+/// actionable even though the usual device card is replaced by About.
+fn tablet_sidebar(cx: &Ctx, active: Option<Screen>, notices: &[Row], actions: &[Option<Action>]) -> Frame {
+    use crate::color::mix;
+    use texts::page;
+    let (t, f, l) = (cx.t, cx.f, cx.state.lang);
+    let (m, d) = (t.m, t.m.px_per_dp);
+    let (x, w) = (18.0 * d, m.w as f32 - 36.0 * d);
+    let (top, row, gap) = (202.0 * d, 48.0 * d, 12.0 * d);
+    let search = Rect::new(x, 148.0 * d, w, 42.0 * d);
+    let mut out = vec![Hit { rect: search, action: Action::Open(Screen::Search) }];
+    let mut c = long_page(cx);
+    if cx.band.is_none() {
+        c.text_top(&f.title, "Skyward", 28.0 * d, 94.0 * d, 30.0 * d, t.pal.text, None);
+        widgets::search_bar(&mut c, t, search, 1.0);
+        let words = widgets::search_words(t, f, search, l.pick(texts::search::HINT));
+        c.lay(&words, search.x.floor() as i32, search.y.floor() as i32, 1.0);
+    }
+    let mut y = top;
+    if !notices.is_empty() {
+        let mut notice_theme = *t;
+        notice_theme.m.margin = x;
+        let block = widgets::list(&mut c, &notice_theme, f, y, notices);
+        out.extend(block.rows.iter().zip(actions).filter_map(|(&rect, a)| a.map(|action| Hit { rect, action })));
+        y = block.bottom + gap;
+    }
+    let groups: &[&[_]] = &[
+        &[(Screen::About, page::ABOUT, Icon::Phone, BLUE)],
+        &[(Screen::Wlan, page::WLAN, Icon::Wlan, BLUE)],
+        &[
+            (Screen::Install, page::INSTALL, Icon::Install, GREEN),
+            (Screen::Systems, page::DUAL_BOOT, Icon::Systems, PURPLE),
+            (Screen::Backup, page::BACKUP, Icon::Backup, BLUE),
+            (Screen::Restore, page::RESTORE, Icon::Restore, PURPLE),
+            (Screen::Mount, page::MOUNT, Icon::Mount, SLATE),
+            (Screen::Decrypt, page::DECRYPT, Icon::Lock, BLUE),
+        ],
+        &[
+            (Screen::Wipe, page::WIPE, Icon::Wipe, RED),
+            (Screen::Advanced, page::ADVANCED, Icon::More, SLATE),
+            (Screen::Settings, page::SETTINGS, Icon::Gear, SLATE),
+            (Screen::Reboot, page::REBOOT, Icon::Power, ORANGE),
+        ],
+    ];
+    let mut compact = *t;
+    compact.m.icon = 26.0 * d;
+    let shade = mix(t.pal.card, t.pal.subtitle, if t.dark { 0.19 } else { 0.12 });
+    for group in groups {
+        let entries: Vec<_> = group.iter().filter(|entry| cx.state.offers(entry.0)).collect();
+        if entries.is_empty() { continue; }
+        let height = row * entries.len() as f32;
+        c.fill_round_rect_graded(x, y, w, height, m.card_radius, &|fy| {
+            let index = ((fy - y) / row) as usize;
+            if active == Some(entries[index.min(entries.len() - 1)].0) { shade } else { t.pal.card }
+        });
+        for &(screen, title, icon, color) in entries {
+            icons::tile(&mut c, &compact, 31.0 * d, y + (row - compact.m.icon) / 2.0, color, icon);
+            c.text_vc(&f.body, l.pick(title), 66.0 * d, y + row / 2.0, 17.0 * d, t.pal.text, Some(m.w as f32 - 90.0 * d));
+            out.push(Hit { rect: Rect::new(x, y, w, row), action: Action::Open(screen) });
+            y += row;
+        }
+        y += gap;
+    }
+    let height = ((y - gap + 24.0 * d).ceil() as u32).max(m.h);
+    Frame { back: false, header: false, ..Frame::new(t, c.crop_height(height), out, "Skyward", top) }
 }
 
 /// What the home page says beside its entry to the systems: the one that

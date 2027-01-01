@@ -89,7 +89,15 @@ impl App {
             Pane::Detail => (self.frame.as_ref()?, &mut self.spots),
         };
         if spots.is_none() {
-            *spots = Some(focus::spots(&t, frame));
+            let mut stops = focus::spots(&t, frame);
+            if pane == Pane::Sidebar && self.state.tablet {
+                for spot in &mut stops {
+                    if spot.stop == Stop::Hit(Action::Open(Screen::Search)) {
+                        spot.group = Group::Fixed;
+                    }
+                }
+            }
+            *spots = Some(stops);
         }
         spots.as_deref()
     }
@@ -369,6 +377,10 @@ impl App {
     /// `pane`'s own controls in view at `scroll`, or else the bottom
     /// strip's first, or else the `<` or the top strip's first.
     fn first_in_view_on(&self, pane: Pane, spots: &[Spot], scroll: f32) -> Option<usize> {
+        if pane == Pane::Sidebar && self.state.tablet {
+            // The search field is always visible and comes first in key order.
+            return spots.iter().position(|s| s.group == Group::Fixed);
+        }
         let band = self.band_on(pane, scroll);
         let in_view = |s: &Spot| s.group == Group::Page && self.place_on(pane, s, scroll).is_some_and(|r| within(r, band));
         let k = spots.iter().position(|s| s.group == Group::Menu).or_else(|| spots.iter().position(in_view));
@@ -397,6 +409,7 @@ impl App {
         let fr = self.pane_frame(pane).expect("the band is the pane drawn's");
         let top = match &fr.pinned {
             Some(p) => pinned_top(&t, p, scroll) + p.canvas.h as f32,
+            None if pane == Pane::Sidebar && self.state.tablet => fr.content_top,
             None => widgets::bar_bottom(&t),
         };
         (top, self.h as f32 - fr.dock.as_ref().map_or(0.0, |d| d.canvas.h as f32))

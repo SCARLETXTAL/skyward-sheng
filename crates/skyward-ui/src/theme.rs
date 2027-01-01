@@ -98,6 +98,11 @@ pub fn split_for(w: u32, h: u32, px_per_dp: f32, tablet: bool) -> bool {
     is_split(w, h, px_per_dp) || (tablet && w.min(h) as f32 >= 600.0 * px_per_dp)
 }
 
+/// The tablet port keeps a third of the native or rotated display for navigation.
+pub fn sidebar_width_for(w: u32, px_per_dp: f32, tablet: bool) -> u32 {
+    if tablet { w / 3 } else { sidebar_width(w, px_per_dp) }
+}
+
 /// Pixel width of the left navigation sidebar on a split-pane panel `w` wide.
 pub fn sidebar_width(w: u32, px_per_dp: f32) -> u32 {
     ((SIDEBAR_W_DP * px_per_dp).round() as u32).min(((w as f32) * 0.36).round() as u32)

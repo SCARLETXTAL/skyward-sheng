@@ -1541,7 +1541,7 @@ impl App {
     }
 
     pub fn new(start: Screen, w: u32, h: u32, px_per_dp: f32) -> Self {
-        let split = crate::theme::is_split(w, h, px_per_dp).then(|| split::Split::new(w, h, px_per_dp));
+        let split = crate::theme::is_split(w, h, px_per_dp).then(|| split::Split::new(w, h, px_per_dp, false));
         let stack = if split.is_some() && start == Screen::Home {
             vec![(Screen::Home, 0.0, Focus::Unset), (Screen::About, 0.0, Focus::Unset)]
         } else {

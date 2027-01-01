@@ -55,6 +55,7 @@ pub(super) enum SidebarDrag {
 }
 
 pub(super) struct Split {
+    pub(super) tablet: bool,
     pub(super) sidebar_w: u32,
     pub(super) detail_w: u32,
     pub(super) frame: Option<Frame>,
@@ -86,10 +87,11 @@ pub(super) struct Split {
 }
 
 impl Split {
-    pub(super) fn new(w: u32, h: u32, px_per_dp: f32) -> Split {
-        let sidebar_w = crate::theme::sidebar_width(w, px_per_dp);
+    pub(super) fn new(w: u32, h: u32, px_per_dp: f32, tablet: bool) -> Split {
+        let sidebar_w = crate::theme::sidebar_width_for(w, px_per_dp, tablet);
         let detail_w = w - sidebar_w;
         Split {
+            tablet,
             sidebar_w,
             detail_w,
             frame: None,
@@ -219,6 +221,7 @@ impl Split {
     }
 
     fn bar_wanted(&self, t: &Theme) -> Option<(bool, bool)> {
+        if self.tablet { return Some((false, false)); }
         scroll::bar_wanted(self.frame.as_ref(), self.scroll, t)
     }
 
@@ -293,7 +296,7 @@ impl App {
             }
             if sp.frame.is_none() {
                 let cx = Ctx { t: &t, f, info, state: &self.state, term, band: None };
-                let frame = pages::home_with_active(&cx, desired_active);
+                let frame = pages::sidebar(&cx, desired_active);
                 sp.height = frame.height(&t);
                 sp.frame = Some(frame);
                 sp.clamp_scroll(h);
@@ -314,7 +317,7 @@ impl App {
         let sp = self.split.as_mut().expect("sidebar composed only in split view");
         let scroll = sp.scroll;
         let key = (sp.frame.as_ref().expect("rendered above").title.clone(), dark);
-        if sp.titles.as_ref().is_none_or(|(k, _, _)| *k != key) {
+        if !sp.tablet && sp.titles.as_ref().is_none_or(|(k, _, _)| *k != key) {
             let (big, small) = (widgets::big_title(&t, f, &key.0), widgets::small_title(&t, f, &key.0, 0));
             sp.titles = Some((key, Blurs::new(big), Blurs::new(small)));
         }
@@ -330,7 +333,7 @@ impl App {
             let pressed = t.pressed();
             let band = Band { rows: (y, y + rh), cols: (x, x + rw) };
             let cx = Ctx { t: &pressed, f, info, state, term, band: Some(band) };
-            let down = pages::home_with_active(&cx, desired_active).canvas;
+            let down = pages::sidebar(&cx, desired_active).canvas;
             assert_eq!((down.w, down.h), (page.w, page.h), "a sidebar row held down lays out identically");
             sp.row_art = Some((page.crop(x, y, rw, rh), down.crop(x, y, rw, rh)));
         }
@@ -358,6 +361,34 @@ impl App {
         if let Some(fold) = &frame.fold {
             let (_, words) = sp.search_words.as_ref().expect("made above");
             fold.draw(out, &t, words, offset);
+        }
+        if sp.tablet {
+            // Only the list moves. Restore the fixed header over rows and
+            // press effects, including the blank gap during elastic overscroll.
+            let top = frame.content_top as i32;
+            if offset < 0.0 {
+                out.fill_rect(0.0, top as f32, out.w as f32, -offset, frame.bg);
+            }
+            if let Some((Group::Page, r, radius, tint)) = light {
+                out.fill_round_rect(r.x, r.y, r.w, r.h, radius, tint);
+            }
+            out.put_rows(&frame.canvas, 0, top, 0);
+            let search = frame.hits[0].rect;
+            if searching { widgets::search_bar_active(out, &t, search); }
+            if pressing.is_some() { widgets::search_bar_held(out, &t, search); }
+            if let Some((Group::Fixed, r, radius, tint)) = light {
+                out.fill_round_rect(r.x, r.y, r.w, r.h, radius, tint);
+            }
+            let w = out.w as f32;
+            out.line(w - 1.0, m.dp(32.0), w - 1.0, ch - m.dp(24.0), 1.0, mix(t.pal.bg, t.pal.subtitle, 0.2));
+            let available = ch - frame.content_top - m.dp(16.0);
+            let max = (sp.height - ch).max(0.0);
+            if max > 0.0 && available > 0.0 {
+                let thumb = available * available / (available + max);
+                let y = frame.content_top + (available - thumb) * scroll / max;
+                out.fill_round_rect(w - m.dp(5.0), y, m.dp(2.0), thumb, m.dp(1.0), t.pal.chevron);
+            }
+            return;
         }
         let (_, big, small) = sp.titles.as_mut().expect("made above");
         if frame.header {
@@ -458,15 +489,17 @@ impl App {
                         self.dirty = true;
                         return fx;
                     }
-                    let hit = if sp.bar.on && y < widgets::bar_bottom(&t) {
-                        None
-                    } else {
-                        sp.frame
-                            .as_ref()
-                            .and_then(|fr| fr.hit(x, y + scroll).filter(|hit| fr.shown(hit.rect, scroll).is_some_and(|r| r.contains(x, y))))
-                    };
+                    let hit = sp.frame.as_ref().and_then(|fr| {
+                        if sp.tablet && y < fr.content_top {
+                            return fr.hit(x, y);
+                        }
+                        if sp.bar.on && y < widgets::bar_bottom(&t) {
+                            return None;
+                        }
+                        fr.hit(x, y + scroll).filter(|hit| fr.shown(hit.rect, scroll).is_some_and(|r| r.contains(x, y)))
+                    });
                     let action = hit.map(|h| h.action);
-                    if let Some(hit) = hit.filter(|hit| row_wide(&t, hit.rect) && !matches!(hit.action, Action::Open(Screen::Search))) {
+                    if let Some(hit) = hit.filter(|hit| (sp.tablet || row_wide(&t, hit.rect)) && !matches!(hit.action, Action::Open(Screen::Search))) {
                         sp.row_press = Some(RowPress { rect: hit.rect, rise: now + ROW_PRESS_DELAY_MS, fall: None });
                         sp.row_art = None;
                     }

@@ -25,7 +25,10 @@ impl App {
     /// update, dispatched by the same route as changing the terminal font.
     pub fn resize(&mut self, width: u32, height: u32) -> Option<Effect> {
         let split = crate::theme::split_for(width, height, self.px_per_dp, self.state.tablet);
-        if (self.w, self.h, self.split.is_some()) == (width, height, split) {
+        // Device configuration can arrive after a generic landscape split was created.
+        if (self.w, self.h) == (width, height)
+            && self.split.as_ref().map(|sp| sp.tablet) == split.then_some(self.state.tablet)
+        {
             return None;
         }
 
@@ -57,7 +60,7 @@ impl App {
         self.h = height;
         let old = self.split.take();
         self.split = split.then(|| {
-            let mut next = split::Split::new(width, height, self.px_per_dp);
+            let mut next = split::Split::new(width, height, self.px_per_dp, self.state.tablet);
             if let Some(old) = old {
                 next.key_pane = old.key_pane;
                 next.before_search = old.before_search;
