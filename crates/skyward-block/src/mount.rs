@@ -511,8 +511,11 @@ mod sys {
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
                 Err(e) => return Err(e).context("read mount namespace identity"),
             };
-            if !seen.insert(namespace.clone()) { continue; }
+            if seen.contains(&namespace) { continue; }
+            // A process can vanish between reading its namespace and its
+            // mounts. Another process may still hold that same namespace.
             let Some(mounts) = present(process.mountinfo())? else { continue };
+            seen.insert(namespace.clone());
             let exe = fs::read_link(path.join("exe")).unwrap_or_default();
             for m in mounts.0.into_iter().filter(|m| m.majmin == number) {
                 found.push(format!("pid {} {} {} at {}", process.pid(), exe.display(), namespace.display(), m.mount_point.display()));

@@ -56,6 +56,10 @@ enum Cmd {
         /// statically.
         #[arg(long)]
         system_init: PathBuf,
+        /// What the phone's C library asks of characters past ASCII,
+        /// skyward-icu built for the device.
+        #[arg(long)]
+        icu: PathBuf,
         /// The device configuration, devices/<codename>.toml.
         #[arg(long)]
         config: PathBuf,
@@ -125,7 +129,7 @@ fn main() -> Result<()> {
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, out } => {
+        Cmd::Recovery { stock, binary, system_init, icu, config, font, mono, mono_license, out } => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
@@ -153,7 +157,7 @@ fn main() -> Result<()> {
             for command in paths::COMMANDS {
                 rd.link(command, recovery)?;
             }
-            rd.add("system/bin/ntfs-3g", 0o755, include_bytes!("../../../resources/ntfs-3g/ntfs-3g").to_vec())?;
+            add_ntfs(&mut rd)?;
             rd.add(paths::SYSTEM_INIT, 0o755, read(&system_init)?)?;
             rd.add(paths::CONFIG, 0o644, read(&config)?)?;
             rd.add(paths::FONT, 0o644, read(&font)?)?;
@@ -166,6 +170,9 @@ fn main() -> Result<()> {
             }
             rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
             configure_init(&mut rd, &cfg)?;
+            if rd.find(paths::ICU).is_none() {
+                rd.add(paths::ICU, 0o644, read(&icu)?)?;
+            }
             // On an unlocked device adbd keeps root when ro.secure is 0 and
             // lets any computer in without authorization when ro.adb.secure is
             // 0; init lets a later line of a property file override an earlier
@@ -181,7 +188,13 @@ fn main() -> Result<()> {
             rd.replace(paths::PROP_DEFAULT, props)?;
             img.ramdisk = rd.encode()?;
             let bytes = img.to_bytes()?;
-            write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes))?)
+            // The bootloader holds the rollback index of each partition
+            // against the one stored on the phone: the stock recovery set
+            // the bar the built recovery has to keep up with, as an index
+            // below it is refused as a rollback even unlocked.
+            let rollback_index = avb::stock_rollback_index(&std::fs::read(&stock).with_context(|| format!("read {}", stock.display()))?)
+                .with_context(|| format!("{} has no vbmeta image the rollback index is read of", stock.display()))?;
+            write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes), rollback_index)?)
         }
         Cmd::Stock { config, out } => {
             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
@@ -199,6 +212,14 @@ fn main() -> Result<()> {
     }
 }
 
+/// The static, read-only USB helper travels with its notices and build recipe.
+fn add_ntfs(rd: &mut Ramdisk) -> Result<()> {
+    rd.add("system/bin/ntfs-3g", 0o755, include_bytes!("../../../resources/ntfs-3g/ntfs-3g").to_vec())?;
+    rd.add("skyward/ntfs-3g-COPYING", 0o644, include_bytes!("../../../resources/ntfs-3g/COPYING").to_vec())?;
+    rd.add("skyward/ntfs-3g-COPYING.LIB", 0o644, include_bytes!("../../../resources/ntfs-3g/COPYING.LIB").to_vec())?;
+    rd.add("skyward/ntfs-3g-README", 0o644, include_bytes!("../../../resources/ntfs-3g/README").to_vec())
+}
+
 /// Apply declarative init settings without a separate device ramdisk tree.
 fn configure_init(rd: &mut Ramdisk, config: &skyward_config::DeviceConfig) -> Result<()> {
     let remoteproc = config.firmware.as_ref().is_some_and(|f| f.remoteproc.is_some());
@@ -212,11 +233,16 @@ fn configure_init(rd: &mut Ramdisk, config: &skyward_config::DeviceConfig) -> Re
         // This stock init uses the pre-remoteproc ADSP loader. Keep its
         // firmware mounts and battery wait, replacing only the obsolete
         // loader with the recovery binary's firmware command.
-        let wait = "    wait /sys/kernel/boot_adsp/boot\n";
-        let boot = "    write /sys/kernel/boot_adsp/boot 1\n";
-        ensure!(text.matches(wait).count() == 1 && text.matches(boot).count() == 1,
-            "stock init does not contain the expected legacy ADSP loader");
-        text = text.replace(wait, "    exec_start skyward-firmware\n").replace(boot, "");
+        let loader = "    wait /sys/kernel/boot_adsp/boot\n    write /sys/kernel/boot_adsp/boot 1\n";
+        let (before, after) = text.split_once(loader).context("stock init lacks the expected consecutive legacy ADSP wait and write")?;
+        let action = before.lines().rev().find(|line| !line.starts_with(char::is_whitespace) && !line.is_empty() && !line.starts_with('#'));
+        ensure!(
+            before.ends_with('\n') && action == Some("on fs") && text.matches("/sys/kernel/boot_adsp/boot").count() == 2
+                && !text.contains("skyward-firmware") && after.starts_with("    wait /sys/class/power_supply/battery\n")
+                && before.rsplit_once("\non fs\n").is_some_and(|(_, fs)| fs.lines().any(|line| line == "    mount_all /vendor/etc/charger_fstab.qti --early")),
+            "stock init has an ambiguous or misplaced ADSP loader: expected one after the early charger mounts and before the battery wait"
+        );
+        text = text.replacen(loader, "    exec_start skyward-firmware\n", 1);
         // The recovery basename enters the UI directly. The same binary
         // under its CLI name accepts the early firmware subcommand.
         rd.link("system/bin/skyward", "recovery")?;
@@ -299,8 +325,8 @@ const BUILD_VERSION: [&str; 3] = ["ro.build.version.release", "ro.build.version.
 /// profiles do, only the timer slack applies here.
 const TASK_PROFILES: &[u8] = include_bytes!("task_profiles.json");
 
-/// The init rules that give the USB port file transfer beside adb, which a
-/// stock recovery does not offer.
+/// The init rules that give the USB port file transfer, beside adb or
+/// alone, which a stock recovery does not offer.
 const MTP_RC: &[u8] = include_bytes!("mtp.rc");
 
 /// A property file without the lines that set any of `names`.
@@ -374,12 +400,44 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_loader_cannot_be_packed_or_partly_patched() {
+        let cfg = skyward_config::DeviceConfig::parse(include_str!("../../../devices/sheng.toml")).unwrap();
+        let loader = "    wait /sys/kernel/boot_adsp/boot\n    write /sys/kernel/boot_adsp/boot 1\n";
+        let stock = format!("# stock\non fs\n    mount_all /vendor/etc/charger_fstab.qti --early\n{loader}    wait /sys/class/power_supply/battery\n");
+        for changed in [
+            stock.replace("on fs", "on post-fs"),
+            stock.replace("    write", "on boot\n    write"),
+            stock.replace(loader, &loader.repeat(2)),
+            stock.replace("charger_fstab.qti", "a_new_fstab"),
+            stock.replace("wait /sys/class/power_supply/battery", "start other"),
+            format!("{stock}\nservice skyward-firmware /vendor/bin/other\n"),
+        ] {
+            let mut rd = Ramdisk { entries: Vec::new() };
+            rd.add("init.recovery.qcom.rc", 0o640, changed.as_bytes().to_vec()).unwrap();
+            assert!(configure_init(&mut rd, &cfg).is_err());
+            assert_eq!(rd.entries.len(), 1);
+            assert_eq!(rd.entries[0].data, changed.as_bytes());
+        }
+    }
+
+    #[test]
+    fn the_ntfs_helper_carries_its_notices() {
+        let mut rd = Ramdisk { entries: Vec::new() };
+        add_ntfs(&mut rd).unwrap();
+        assert_eq!(rd.find("system/bin/ntfs-3g").unwrap().mode & 0o777, 0o755);
+        for notice in ["COPYING", "COPYING.LIB", "README"] {
+            assert!(!rd.find(&format!("skyward/ntfs-3g-{notice}")).unwrap().data.is_empty());
+        }
+    }
+
+    #[test]
     fn existing_phone_init_is_unchanged() {
         let mut rd = Ramdisk { entries: Vec::new() };
         rd.add("init.recovery.qcom.rc", 0o644, b"stock".to_vec()).unwrap();
         let cfg = skyward_config::DeviceConfig::parse(include_str!("../../../devices/fuxi.toml")).unwrap();
         configure_init(&mut rd, &cfg).unwrap();
         assert_eq!(rd.find("init.recovery.qcom.rc").unwrap().data, b"stock");
+        assert!(rd.find("system/bin/skyward").is_none());
     }
 
     #[test]

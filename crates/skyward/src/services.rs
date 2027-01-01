@@ -6,7 +6,7 @@ use skyward_programs::script::{Socket, SocketKind};
 use skyward_programs::secure::Started;
 use skyward_sys::ueventd;
 use skyward_vab::Mounted;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::io;
@@ -499,21 +499,25 @@ fn command(s: &Service, who: &Credentials, given: &Given, handed: &[(String, Own
 
 /// Lock in memory every file the running programs have mapped or open on
 /// the `mounted` partitions, so they keep working once those partitions
-/// are written over, and give the mount points the files are on. The
-/// locked mappings stay for the rest of the recovery's life.
+/// are written over, and give the mount points of the partitions in use:
+/// those the files are on, and those a bundle of libraries was opened from.
+/// A file in a bundle is on the partition the bundle is. The locked
+/// mappings stay for the rest of the recovery's life.
 pub fn pin(services: &[Service], mounted: &[Mounted]) -> Result<Vec<PathBuf>> {
-    let devices = mounted.iter().map(|m| Ok((skyward_block::devnum(&m.device)?, m.mount_point.clone())))
-        .collect::<Result<HashMap<_, _>>>()?;
-    let mut files = BTreeMap::new();
+    let mounts = mounted.iter().map(|m| Ok((skyward_block::devnum(&m.device)?, m.mount_point.clone())))
+        .collect::<Result<Vec<_>>>()?;
+    let mut sources = crate::pinning::Sources::new(mounts, &skyward_block::loopdev::opened()?, skyward_block::mount::points_of)?;
+    let mut files = crate::pinning::Handles::default();
     // A program run once has ended, and one between restarts has nothing in
     // memory to keep either.
     for s in services.iter().filter(|s| !s.oneshot) {
         let Some(pid) = running(&s.path) else { continue };
+        crate::pinning::same_executable(Path::new(&s.path), &PathBuf::from(format!("/proc/{pid}/exe")))?;
         let process = Process::new(pid as i32).with_context(|| format!("open process {pid}"))?;
         let mut required = BTreeMap::new();
         for map in process.maps().with_context(|| format!("read mappings of {}", s.path))? {
             let device = (map.dev.0 as u32, map.dev.1 as u32);
-            if map.inode != 0 && devices.contains_key(&device) {
+            if map.inode != 0 && sources.tracks(device) {
                 if let MMapPath::Path(path) = map.pathname {
                     required.entry((device, map.inode)).or_insert(path);
                 } else {
@@ -526,56 +530,26 @@ pub fn pin(services: &[Service], mounted: &[Mounted]) -> Result<Vec<PathBuf>> {
         // These handles also survive path changes after a lazy unmount.
         for entry in fs::read_dir(format!("/proc/{pid}/map_files"))
             .with_context(|| format!("read mapped files of {}", s.path))? {
-            let handle = entry?.path();
-            let metadata = match fs::metadata(&handle) {
-                Ok(metadata) => metadata,
-                // Page-size compatibility can enumerate handles whose
-                // synthetic end address cannot be opened. Every relevant
-                // device/inode is checked below; none is silently skipped.
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error).with_context(|| format!("stat {}", handle.display())),
-            };
-            let device = (libc::major(metadata.dev()) as u32, libc::minor(metadata.dev()) as u32);
-            if metadata.is_file() && devices.contains_key(&device) {
-                files.entry((device, metadata.ino())).or_insert(handle);
-            }
+            files.observe(&entry?.path(), &sources, true)?;
         }
         for (identity, path) in required {
-            if files.contains_key(&identity) { continue; }
             let handle = PathBuf::from(format!("/proc/{pid}/root")).join(path.strip_prefix("/")?);
-            let metadata = fs::metadata(&handle).with_context(|| format!("resolve mapped file {}", handle.display()))?;
-            ensure!(metadata.is_file() && metadata.ino() == identity.1
-                && (libc::major(metadata.dev()) as u32, libc::minor(metadata.dev()) as u32) == identity.0,
-                "mapped file identity changed: {}", handle.display());
-            files.insert(identity, handle);
+            files.require(&handle, identity)?;
         }
         for fd in process.fd().with_context(|| format!("read the files {} has open", s.path))? {
             let fd = fd.with_context(|| format!("read a file {} has open", s.path))?;
             if let FDTarget::Path(_) = fd.target {
                 let handle = PathBuf::from(format!("/proc/{pid}/fd/{}", fd.fd));
-                let metadata = fs::metadata(&handle).with_context(|| format!("stat {}", handle.display()))?;
-                let device = (libc::major(metadata.dev()) as u32, libc::minor(metadata.dev()) as u32);
-                if metadata.is_file() && devices.contains_key(&device) {
-                    files.entry((device, metadata.ino())).or_insert(handle);
-                }
+                files.observe(&handle, &sources, false)?;
             }
         }
     }
-    let mut busy: Vec<PathBuf> = Vec::new();
-    for ((device, inode), file) in files {
-        let point = &devices[&device];
-        let opened = fs::File::open(&file).with_context(|| format!("open {}", file.display()))?;
-        let metadata = opened.metadata().with_context(|| format!("stat {}", file.display()))?;
-        anyhow::ensure!(metadata.is_file() && metadata.ino() == inode
-            && (libc::major(metadata.dev()) as u32, libc::minor(metadata.dev()) as u32) == device,
-            "{} no longer names the mapped service file", file.display());
-        lock(&opened, &file)?;
-        let _ = skyward_sys::kmsg(&format!("kept {} in memory", file.display()));
-        if !busy.contains(point) {
-            busy.push(point.clone());
-        }
+    for ((device, _), (file, path)) in files.0 {
+        lock(&file, &path)?;
+        sources.mark(device)?;
+        let _ = skyward_sys::kmsg(&format!("kept {} in memory", path.display()));
     }
-    Ok(busy)
+    Ok(sources.busy.into_iter().collect())
 }
 
 /// Map `path` whole and lock the mapping: its pages then stay in memory

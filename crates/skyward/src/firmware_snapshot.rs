@@ -38,6 +38,12 @@ fn verify_exact(source: &Path, target: &Path, bytes: u64) -> Result<()> {
     Ok(())
 }
 
+fn ensure_released(namespaces: &[String], holders: &[(i32, String)]) -> Result<()> {
+    ensure!(namespaces.is_empty(), "firmware still mounted: {namespaces:?}");
+    ensure!(holders.is_empty(), "firmware still held: {holders:?}");
+    Ok(())
+}
+
 fn rooted_copy(root: &Path, firmware_root: &str) -> Result<std::path::PathBuf> {
     use std::path::Component;
     let path = Path::new(firmware_root);
@@ -70,11 +76,7 @@ mod android {
 
     fn unheld(device: &Path) -> Result<()> {
         let number = skyward_block::devnum(device)?;
-        let namespaces = mount::namespace_holders(number)?;
-        ensure!(namespaces.is_empty(), "firmware still mounted: {namespaces:?}");
-        let holders = mount::holding(number)?;
-        ensure!(holders.is_empty(), "firmware still held: {holders:?}");
-        Ok(())
+        ensure_released(&mount::namespace_holders(number)?, &mount::holding(number)?)
     }
 
     fn read_only(file: &File) -> Result<i32> {
@@ -201,6 +203,21 @@ pub use android::{check, isolate};
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn residual_mount_or_open_file_stops_the_installer_before_writes() {
+        for (mounts, files) in [
+            (vec!["pid 44 at /vendor/firmware".into()], vec![]),
+            (vec![], vec![(9, "sensor".into())]),
+        ] {
+            let mut gate = skyward_install::Detach::new(move || ensure_released(&mounts, &files), || panic!("must not release partitions"));
+            let mut written = false;
+            let result = gate.release().map(|()| written = true);
+            assert!(result.is_err());
+            assert!(!written);
+        }
+        ensure_released(&[], &[]).unwrap();
+    }
+
     #[test]
     fn new_firmware_does_not_change_the_running_recovery_copy() {
         let dir = tempfile::tempdir().unwrap();

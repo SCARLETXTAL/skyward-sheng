@@ -1,5 +1,7 @@
 # Sheng installation dependency repair
 
+> Historical record for a different build. See [the 306 integration notes](sheng-306.md) for the current candidate. None of these device results apply to the 306 image.
+
 Baseline: peiyuesheng666/skyward main, 3850dbd.
 
 ## Failure and repair

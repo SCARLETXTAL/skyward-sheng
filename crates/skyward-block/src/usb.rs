@@ -122,6 +122,26 @@ fn present<T>(r: std::io::Result<T>) -> std::io::Result<Option<T>> {
     }
 }
 
+/// A drive may be remounted temporarily for backups. NTFS is a reader
+/// only, including the kernel driver and the ntfs-3g FUSE fallback.
+fn supports_writes(filesystem: &str) -> bool {
+    matches!(filesystem, "vfat" | "exfat" | "ext4" | "f2fs")
+}
+
+pub fn make_writable(at: &Path) -> Result<()> {
+    let view = mount::visible(at)?.with_context(|| format!("no USB drive at {}", at.display()))?;
+    if !supports_writes(&view.filesystem) {
+        bail!("the USB drive at {} is read-only ({})", at.display(), view.filesystem);
+    }
+    mount::remount_writable(at, true)
+}
+
+fn ntfs_reader(device: &Path, at: &Path) -> Command {
+    let mut reader = Command::new("/system/bin/ntfs-3g");
+    reader.args(["-o", "ro,norecover,nosuid,nodev,noexec"]).arg(device).arg(at);
+    reader
+}
+
 /// Show `drive` read only at `at`: the first of its partitions, or its
 /// disk, that holds a filesystem the kernel reads. Gives the partition and
 /// the filesystem shown.
@@ -140,7 +160,7 @@ pub fn mount(drive: &Drive, at: &Path) -> Result<(String, &'static str)> {
         // Some Android kernels provide FUSE but omit the NTFS driver.
         let mut header = [0; 11];
         if fs::File::open(&device).and_then(|mut f| f.read_exact(&mut header)).is_ok() && &header[3..] == b"NTFS    " {
-            match Command::new("/system/bin/ntfs-3g").args(["-o", "ro,norecover,nosuid,nodev,noexec"]).arg(&device).arg(at).status() {
+            match ntfs_reader(&device, at).status() {
                 Ok(status) if status.success() => return Ok((name.to_string(), "ntfs-3g")),
                 Ok(status) => tried.push(format!("{name} as ntfs-3g: {status}")),
                 Err(error) => tried.push(format!("{name} as ntfs-3g: {error}")),
@@ -170,6 +190,17 @@ mod tests {
         let name = dir.file_name().unwrap().to_owned();
         fs::create_dir_all(root.join("block")).unwrap();
         symlink(&dir, root.join("block").join(name)).unwrap();
+    }
+
+    #[test]
+    fn ntfs_is_read_only_even_during_backup_remounts() {
+        let reader = ntfs_reader(Path::new("/dev/test"), Path::new("/test"));
+        assert_eq!(reader.get_program(), "/system/bin/ntfs-3g");
+        assert!(reader.get_args().eq(["-o", "ro,norecover,nosuid,nodev,noexec", "/dev/test", "/test"]));
+        for fs in ["ntfs", "ntfs3", "ntfs-3g", "fuseblk", "fuse.ntfs-3g", "unknown"] {
+            assert!(!supports_writes(fs));
+        }
+        for fs in ["vfat", "exfat", "ext4", "f2fs"] { assert!(supports_writes(fs)); }
     }
 
     #[test]

@@ -256,6 +256,15 @@ pub fn slot_names(slot: Slot) -> Result<Vec<String>> {
     Ok(md.partitions.iter().filter_map(|p| p.name.strip_suffix(slot.suffix())).map(str::to_string).collect())
 }
 
+/// The logical partitions [`slot_names`] lists for the slot, each with the
+/// most bytes [`remake`] can make it hold: what it holds and what super has
+/// free, as far as its group may grow.
+pub fn slot_rooms(slot: Slot) -> Result<Vec<(String, u64)>> {
+    let md = skyward_lp::read(&super_device(), slot.number())?;
+    let named = md.partitions.iter().filter_map(|p| Some((p, p.name.strip_suffix(slot.suffix())?)));
+    named.map(|(p, base)| Ok((base.to_string(), md.room(&p.name)?))).collect()
+}
+
 /// A logical partition [`remake`] readied for an image, mapped writable as
 /// `device` and as large as the image.
 #[derive(Debug)]
@@ -465,6 +474,12 @@ pub fn mounted_partitions(slot: Slot) -> Result<Vec<Mounted>> {
     Ok(found.into_iter().map(|(_, m)| m).collect())
 }
 
+fn release_order<'a>(mounted: &'a [Mounted], busy: &'a [PathBuf]) -> impl Iterator<Item = (&'a Mounted, bool)> {
+    [false, true].into_iter().flat_map(move |pinned| {
+        mounted.iter().rev().filter(move |m| busy.contains(&m.mount_point) == pinned).map(move |m| (m, pinned))
+    })
+}
+
 /// Take the slot's mounted partitions away before an update writes over
 /// them: unmount them and remove their device-mapper devices. A partition
 /// whose mount point is in `busy` still has files in use; it only leaves
@@ -476,10 +491,8 @@ pub fn release_partitions(slot: Slot, busy: &[PathBuf]) -> Result<()> {
     // to service namespaces. Parking firmware below a pinned /vendor makes
     // rootfs private, which severs those parent relationships permanently
     // for existing slave namespaces. Pinned mounts therefore leave last.
-    let unused = mounted.iter().rev().filter(|m| !busy.contains(&m.mount_point));
-    let pinned = mounted.iter().rev().filter(|m| busy.contains(&m.mount_point));
-    for m in unused.chain(pinned) {
-        if busy.contains(&m.mount_point) {
+    for (m, pinned) in release_order(&mounted, busy) {
+        if pinned {
             mount::umount_detach_over(&m.mount_point)?;
         } else {
             let device = devnum(&m.device)?;
@@ -612,5 +625,23 @@ mod tests {
 
         run("/system/bin/losetup", &["-d", device.to_str().unwrap()]);
         fs::remove_file(&file).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    #[test]
+    fn unused_mounts_leave_in_reverse_order_before_any_pinned_parent() {
+        let mounts = ["system", "vendor", "odm", "system_ext", "product"].map(|name| Mounted {
+            partition: name.to_owned(), device: format!("/dev/block/{name}").into(),
+            mount_point: format!("/{name}").into(), filesystem: "erofs".into(),
+        });
+        let busy = ["/vendor".into(), "/product".into()];
+        let order: Vec<_> = release_order(&mounts, &busy).map(|(m, pinned)| (m.partition.as_str(), pinned)).collect();
+        assert_eq!(order, [("system_ext", false), ("odm", false), ("system", false), ("product", true), ("vendor", true)]);
+        assert!(release_order(&mounts, &[]).all(|(_, pinned)| !pinned));
+        assert_eq!(release_order(&[], &busy).count(), 0);
     }
 }

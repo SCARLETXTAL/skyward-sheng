@@ -15,7 +15,7 @@ use crate::ota::{self, Log, Status};
 use crate::package::{self, Build, Package, Phone, Update};
 use crate::script::{self, Bar, Request};
 use crate::signature::{self, Verdict};
-use crate::{Command, Event, Failure, Options, Outcome, Reflash, Refusal, Stage, ENGINE_LOG, SCRIPT_LOG};
+use crate::{Command, Detach, Event, Failure, Options, Outcome, Reflash, Refusal, Stage, ENGINE_LOG, SCRIPT_LOG};
 use anyhow::{anyhow, bail, ensure, Context as _, Result};
 use skyward_sys::worker::{Teller, Worker};
 use skyward_sys::{kmsg, prop};
@@ -32,11 +32,6 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
-
-/// What runs right before update_engine or an install script starts
-/// writing. Either may write over the installed system's partitions, so
-/// whatever still runs from them has to move off first.
-pub type Detach = Box<dyn FnOnce() -> Result<()> + Send>;
 
 const METADATA: &str = "/metadata";
 const DATA: &str = "/data";
@@ -113,7 +108,7 @@ impl Installer {
         let shared = Arc::new(Shared::default());
         let theirs = shared.clone();
         let worker = Worker::start("installer", move |events| {
-            let mut ctx = Context { events, commands: command_rx, shared: theirs, detach: Some(detach), options, origin };
+            let mut ctx = Context { events, commands: command_rx, shared: theirs, detach, options, origin };
             let outcome = work(&mut ctx);
             let _ = kmsg(&format!("install: {outcome:?}"));
             ctx.send(Event::Finished(outcome));
@@ -184,7 +179,7 @@ struct Context {
     events: Teller<Event>,
     commands: Receiver<Command>,
     shared: Arc<Shared>,
-    detach: Option<Detach>,
+    detach: Detach,
     options: Options,
     origin: Origin,
 }
@@ -493,6 +488,7 @@ fn install_system(ctx: &Context, contents: &skyward_systems::package::Contents) 
     let program = fs::read(&program).with_context(|| format!("read {}", program.display()))?;
     let mut zip = zip::ZipArchive::new(BufReader::with_capacity(1 << 20, File::open(fuse::PACKAGE).context("open the package")?)).context("read the package")?;
     let mut told: Option<Instant> = None;
+    ctx.detach.check()?;
     skyward_systems::install::install(&mut zip, contents, size, &program, slot, &mut |step| {
         let stage = match step {
             skyward_systems::install::Step::Allocating { done, total } => Stage::Allocating { done, total },
@@ -542,15 +538,6 @@ fn installed_boot_set() -> Result<()> {
     Ok(())
 }
 
-/// Move off the installed system before the first write, where nothing has
-/// yet: rescue may install one package after another.
-fn detach_once(ctx: &mut Context) -> Result<()> {
-    match ctx.detach.take() {
-        Some(detach) => detach().context("move off the installed system"),
-        None => Ok(()),
-    }
-}
-
 fn describe(package: &Package) -> String {
     match package {
         Package::Update(u) => format!("an update to {}", u.version().unwrap_or("an unnamed version")),
@@ -590,8 +577,8 @@ fn update_system<S>(ctx: &mut Context, mount: &Mount<S>, update: &Update) -> Res
     }
     ctx.send(Event::Installing { version });
     let kept = hold(ctx, slot)?;
+    ctx.detach.release()?;
     installed_boot_set()?;
-    detach_once(ctx)?;
     // update_engine mounts /metadata itself, as in the stock recovery, keeps
     // the update's state there, and unmounts it when done. The recovery
     // reads the state from it read-only again afterwards.
@@ -678,7 +665,7 @@ fn phone(slot: Slot) -> Result<Phone> {
 
 /// Why there is too little charge to install, if there is.
 fn battery() -> Result<Option<Refusal>> {
-    Ok(skyward_info::battery_now()?.as_ref().and_then(crate::battery_refusal))
+    Ok(crate::low_charge_now()?.map(|low| Refusal::Battery { level: low.level, charging: low.charging }))
 }
 
 /// A line update_engine wrote that matters here.
@@ -789,25 +776,48 @@ fn lines(from: impl Read, mut each: impl FnMut(&str) -> io::Result<()>) -> io::R
     }
 }
 
+/// The phone this recovery is packed for, by the codename in the device
+/// configuration its own ramdisk carries.
+fn own_codename() -> Result<String> {
+    let path = Path::new("/").join(skyward_config::ramdisk::CONFIG);
+    let config = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    skyward_config::codename(&config).with_context(|| format!("read {}", path.display()))
+}
+
 /// Write the image being served to the partition the screen picks among
-/// those it can go to; `file_name` is the name of its file, where it is
-/// one on the phone. A partition the phone has in each slot is written as
-/// it lies. A logical one is first made as large as the image, and super
-/// is written whole, both once the recovery has moved off the installed
-/// system, and neither while an update is in flight, whose partitions
-/// they are.
+/// those it can go to, each of which it is told the room of; `file_name`
+/// is the name of its file, where it is one on the phone. A partition the
+/// phone has in each slot is written as it lies. A logical one is first
+/// made as large as the image, and super is written whole, both once the
+/// recovery has moved off the installed system, and neither while an
+/// update is in flight, whose partitions they are. Nothing is written on
+/// too little charge, as with a package, and Skyward packed for another
+/// phone goes nowhere.
 fn flash_image(ctx: &mut Context, image: &Image, file_name: Option<&str>) -> Result<Done> {
+    if let Some(refusal) = short_of_charge(ctx.origin)? {
+        return Ok(Done::Decided(Outcome::Refused(refusal)));
+    }
+    if matches!(image.kind, ImageKind::Boot { .. }) {
+        let mut package = BufReader::with_capacity(1 << 20, File::open(fuse::PACKAGE).context("open the package")?);
+        let own = own_codename()?;
+        if let Some(named) = crate::upgrade::made_for(&mut image::Expanded::new(&mut package, &image.layout))?
+            && named != own
+        {
+            return Ok(Done::Decided(Outcome::Refused(Refusal::OtherSkyward(named))));
+        }
+    }
     let dir = Path::new(skyward_block::BY_NAME);
     let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
     // A super that does not read lists no partition to write into.
-    let logical = skyward_vab::slot_names(slot).unwrap_or_else(|e| {
+    let rooms = skyward_vab::slot_rooms(slot).unwrap_or_else(|e| {
         let _ = kmsg(&format!("install: super lists no logical partitions: {e:#}"));
         Vec::new()
     });
+    let logical: Vec<String> = rooms.iter().map(|(name, _)| name.clone()).collect();
     let all = image::targets(image.kind, file_name.map(image::named), dir, &logical)?;
     let state = skyward_vab::snapshot_state()?;
-    let partitions: Vec<Target> = all.iter().filter(|t| state == SnapshotState::None || t.place == Place::Slotted).cloned().collect();
-    if partitions.is_empty() {
+    let offered: Vec<Target> = all.iter().filter(|t| state == SnapshotState::None || t.place == Place::Slotted).cloned().collect();
+    if offered.is_empty() {
         let refusal = match image.kind {
             _ if !all.is_empty() => Refusal::Pending(state),
             ImageKind::Other => Refusal::Unknown,
@@ -816,17 +826,20 @@ fn flash_image(ctx: &mut Context, image: &Image, file_name: Option<&str>) -> Res
         return Ok(Done::Decided(Outcome::Refused(refusal)));
     }
     let layout = &image.layout;
+    let mut file = BufReader::with_capacity(1 << 20, File::open(fuse::PACKAGE).context("open the package")?);
+    let needs = image::needs(&mut image::Expanded::new(&mut file, layout), image.kind, layout)?;
+    let partitions = image::candidates(offered, needs, dir, |device| skyward_block::size_bytes(device), &rooms)?;
     ctx.send(Event::Image { kind: image.kind, size: layout.size, partitions: partitions.clone() });
     let (partition, slots) = match ctx.commands.recv() {
         Ok(Command::Flash { partition, slots }) => (partition, slots),
         Ok(Command::Cancel) | Err(_) => return Ok(Done::Decided(Outcome::Cancelled)),
         Ok(other) => bail!("an image waiting for its partition was told {other:?}"),
     };
-    let target = partitions.iter().find(|t| t.name == partition).with_context(|| format!("{partition} is not among {partitions:?}"))?;
-    let mut file = BufReader::with_capacity(1 << 20, File::open(fuse::PACKAGE).context("open the package")?);
+    let target = &partitions.iter().find(|c| c.target.name == partition).with_context(|| format!("{partition} is not among {partitions:?}"))?.target;
     match target.place {
         Place::Slotted => {
             ensure!(!slots.is_empty(), "no slot chosen for {partition}");
+            ctx.detach.check()?;
             if [skyward_systems::store::BOOT, skyward_systems::store::INIT_BOOT].contains(&partition.as_str()) {
                 installed_boot_set()?;
             }
@@ -837,13 +850,13 @@ fn flash_image(ctx: &mut Context, image: &Image, file_name: Option<&str>) -> Res
             ensure!(slots.is_empty(), "{partition} is in no slot, and was sent to {slots:?}");
             let device = dir.join(&partition);
             image::check_super(&mut image::Expanded::new(&mut file, layout), skyward_block::size_bytes(&device)?)?;
-            detach_once(ctx)?;
+            ctx.detach.release()?;
             write_image(ctx, &mut file, layout, &[device], false)?;
         }
         Place::Logical => {
             ensure!(slots == [slot], "{partition} is a logical partition of slot {slot:?}, and was sent to {slots:?}");
             skyward_vab::can_remake(slot, &partition, layout.size)?;
-            detach_once(ctx)?;
+            ctx.detach.release()?;
             ctx.send(Event::Progress(Stage::Resizing));
             let remade = skyward_vab::remake(slot, &partition, layout.size)?;
             let written = write_image(ctx, &mut file, layout, std::slice::from_ref(&remade.device), false);
@@ -944,8 +957,8 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
     extract_script()?;
     shell_at_sbin()?;
     let kept = hold(ctx, slot)?;
+    ctx.detach.release()?;
     installed_boot_set()?;
-    detach_once(ctx)?;
     // While an update is in flight, the slot's partitions in super are its
     // and stay unmapped.
     let mapped = match skyward_vab::snapshot_state()? {

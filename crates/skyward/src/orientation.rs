@@ -102,6 +102,10 @@ impl Sensor {
     pub fn fd(&self) -> Option<RawFd> { self.connection.as_ref().map(|s| s.socket.as_raw_fd()) }
 
     pub fn read(&mut self, enabled: bool, now: u64) -> Option<Rotation> {
+        self.read_with(enabled, now, Connection::open)
+    }
+
+    fn read_with(&mut self, enabled: bool, now: u64, open: impl FnOnce(u64) -> Result<Connection>) -> Option<Rotation> {
         if !enabled {
             self.connection = None;
             self.gravity = Gravity::default();
@@ -110,7 +114,7 @@ impl Sensor {
         }
         let result = (|| -> Result<Option<Rotation>> {
             if self.connection.is_none() && now >= self.retry_at {
-                self.connection = Some(Connection::open(now)?);
+                self.connection = Some(open(now)?);
             }
             let Some(connection) = &mut self.connection else { return Ok(None) };
             let mut direction = None;
@@ -333,6 +337,22 @@ fn request(transaction: u16, uid: [u64; 2], message: u32, payload: &[u8]) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_sensor_backs_off_and_sleep_resets_it() {
+        let cfg = skyward_config::DeviceConfig::parse(include_str!("../../../devices/sheng.toml")).unwrap();
+        let mut sensor = Sensor::new(cfg.orientation.as_ref().unwrap());
+        assert_eq!(sensor.read_with(true, 100, |_| bail!("no SSC")), None);
+        assert_eq!(sensor.fd(), None);
+        assert_eq!(sensor.retry_at, 5100);
+        assert_eq!(sensor.read_with(true, 5099, |_| panic!("early retry")), None);
+        assert_eq!(sensor.read_with(true, 5100, |_| bail!("still down")), None);
+        assert_eq!(sensor.retry_at, 10100);
+        assert_eq!(sensor.read(false, 5200), None);
+        assert_eq!(sensor.retry_at, 0);
+        assert_eq!(sensor.read_with(true, 5300, |_| bail!("wake")), None);
+        assert_eq!(sensor.retry_at, 10300);
+    }
 
     #[test]
     fn calibration_copy_is_independent_and_does_not_follow_links() {
