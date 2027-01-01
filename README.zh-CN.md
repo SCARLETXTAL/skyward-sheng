@@ -6,6 +6,8 @@
 
 Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 
+**项目来源与致谢**　本项目基于 [peiyuesheng666/skyward-pad](https://github.com/peiyuesheng666/skyward-pad) 的平板适配版 `sheng-v0.5.1` 继续开发，合入了 [kirklin/skyward](https://github.com/kirklin/skyward) 的 `v0.7.0` 更新，并针对小米平板 6S Pro 12.4 国行版（`sheng`）适配了 306 固件和双栏界面。感谢 peiyuesheng666 的平板适配工作和 kirklin 对 Skyward Recovery 的开发与维护。
+
 > **小米平板 6S Pro 12.4 本地集成分支**仅面向国行 `sheng / OS3.0.306.0.WNXCNXM`。本版为离线候选，未进行实机验证。请先阅读 [306 构建与验收说明](docs/sheng-306.md)。下方通用功能介绍不能作为该平板的实测结论。
 
 <p align="center">

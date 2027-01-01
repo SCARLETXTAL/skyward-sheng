@@ -6,6 +6,8 @@ English | [简体中文](README.zh-CN.md)
 
 Skyward is a recovery written in Rust, from scratch.
 
+**Origins and credits** — This project is a fork of [peiyuesheng666/skyward-pad](https://github.com/peiyuesheng666/skyward-pad) (`sheng-v0.5.1`). It merges `v0.7.0` from [kirklin/skyward](https://github.com/kirklin/skyward) and adapts the recovery and split-screen interface for the Chinese Xiaomi Pad 6S Pro 12.4 (`sheng`) running firmware 306. Thanks to peiyuesheng666 for the tablet port and to kirklin for developing and maintaining Skyward Recovery.
+
 > **Local sheng integration · offline candidate only.** The Xiaomi Pad 6S Pro 12.4 port targets the Chinese `OS3.0.306.0.WNXCNXM` recovery. No hardware validation of this build has been performed. Read the [306 build and validation notes](docs/sheng-306.md) before using any image. The general feature descriptions below do not establish support on this tablet.
 
 <p align="center">
