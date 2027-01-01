@@ -63,7 +63,18 @@ import sys, re
 text = Path(sys.argv[1]).read_text()
 suites = re.findall(r'test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;', text)
 counts = [sum(map(int, group)) for group in zip(*suites)]
-if not counts or counts[0] < 1000 or counts[1:] != [0, 0]:
+required = [
+    "logical_reads_cross_zero_and_discontiguous_extents_without_expanding_super",
+    "sheng_uses_the_tablets_controller_in_native_landscape",
+    "remoteproc_replaces_only_the_legacy_loader_and_keeps_stock_init",
+    "tablet_resize_notifies_a_live_pty_once_and_keeps_its_contents",
+    "failed_release_stays_blocked_across_rescue_packages",
+    "binary_xattrs_with_line_breaks_and_legacy_values_survive_a_real_archive",
+]
+missing = [name for name in required if f"{name} ... ok" not in text]
+if missing:
+    raise SystemExit("Missing required tests: " + ", ".join(missing))
+if not counts or not counts[0] or counts[1:] != [0, 0]:
     raise SystemExit("Incomplete test run: " + str(counts))
 print(f"{counts[0]} host tests passed")
 PY

@@ -142,3 +142,34 @@ fn main() -> Result<()> {
     println!("PASS: local sheng package matches the configured panel, service programs, supplicant, WLAN file and drivers");
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn logical_reads_cross_zero_and_discontiguous_extents_without_expanding_super() {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&[b'A'; 512]).unwrap();
+        file.write_all(&[b'B'; 512]).unwrap();
+        let image = Arc::new(Super { file: Mutex::new(file), layout: Layout::whole(1024) });
+        let partition = Partition {
+            name: "test_a".into(),
+            attributes: 0,
+            group: 0,
+            extents: vec![
+                Extent::Linear { sectors: 1, device: 0, sector: 1 },
+                Extent::Zero { sectors: 1 },
+                Extent::Linear { sectors: 1, device: 0, sector: 0 },
+            ],
+        };
+        let reader = Logical { image, partition };
+        let mut buf = [0xff; 516];
+        reader.read_at(510, &mut buf).unwrap();
+        assert_eq!(&buf[..2], b"BB");
+        assert_eq!(&buf[2..514], &[0; 512]);
+        assert_eq!(&buf[514..], b"AA");
+        assert!(reader.read_at(reader.size_bytes() - 1, &mut buf).is_err());
+    }
+}
